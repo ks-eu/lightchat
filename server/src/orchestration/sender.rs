@@ -16,6 +16,7 @@ use flpc::unit::{
     UserRemoved,
     ChangedUsername,
     ServerMessageFail,
+    ServerChangedUsername,
     Ping,
     UserNotOnline,
 };
@@ -37,8 +38,85 @@ pub trait SingleSender: Into<FlpcUnit> {}
 
 impl SingleSender for Ping {}
 impl SingleSender for UserNotOnline {}
-impl SingleSender for ServerPrivateMessage {}
 impl SingleSender for ServerMessageFail {}
+impl SingleSender for ServerChangedUsername {}
+
+pub enum SenderRequest {
+    // message types
+    ServerMessage(ServerMessage),
+    ServerPrivateMessage(ServerPrivateMessage),
+
+    // changes state
+    UserJoined(UserJoined, mpsc::Sender<FlpcUnit>),
+    UserLeft(UserLeft),
+
+    // implements broadcast
+    UserRegistered(UserRegistered),
+    UserRemoved(UserRemoved),
+    ChangedUsername(ChangedUsername),
+
+    // implements single sender
+    Ping(Ping, u16),
+    ServerMessageFail(ServerMessageFail, u16),
+    ServerChangedUsername(ServerChangedUsername, u16),
+}
+
+pub async fn run_main_sender(
+    messages_tx: mpsc::Sender<MessageRequest>,
+    mut sender_rx: mpsc::Receiver<SenderRequest>,
+) {
+    let mut main_sender = ClientSender::new();
+    while let Some(unit) = sender_rx.recv().await {
+        let current_tx = messages_tx.clone();
+        match unit {
+            // message sending
+            SenderRequest::ServerMessage(unit) => {
+                main_sender.try_broadcast(&unit);
+                send_to_messages(current_tx, unit);
+            }
+            SenderRequest::ServerPrivateMessage(unit) => {
+                if let Ok(()) =  main_sender.send_private_message(&unit).await {
+                    send_to_messages(current_tx, unit);
+                }
+            }
+
+            // this might need some explicit error management here
+            SenderRequest::UserJoined(unit, tx) => {
+                if let Ok(()) = main_sender.insert_user(*unit.id(), tx) {
+                    main_sender.try_broadcast(&unit);
+                }
+            }
+            SenderRequest::UserLeft(unit) => {
+                if let Ok(()) = main_sender.remove_user(*unit.id()) {
+                    main_sender.try_broadcast(&unit);
+                }
+            }
+
+            // simple broadcasts
+            SenderRequest::UserRegistered(unit) => {
+                main_sender.try_broadcast(&unit)
+            }
+            SenderRequest::UserRemoved(unit) => {
+                main_sender.try_broadcast(&unit)
+            }
+            SenderRequest::ChangedUsername(unit) => {
+                main_sender.try_broadcast(&unit)
+            }
+
+            // simple single sends
+            SenderRequest::Ping(unit, id) => {
+                let _ = main_sender.single_sender(id, unit).await;
+            }
+            SenderRequest::ServerMessageFail(unit, id) => {
+                let _ = main_sender.single_sender(id, unit).await;
+            }
+            SenderRequest::ServerChangedUsername(unit, id) => {
+                let _ = main_sender.single_sender(id, unit).await;
+            }
+        }
+    }
+}
+
 
 pub enum InsertError {
     InvalidId,
@@ -54,15 +132,13 @@ pub enum RemoveError {
 pub struct ClientSender {
     writers: Vec<Option<mpsc::Sender<FlpcUnit>>>,
     online_users: Vec<u16>,
-    messages_tx: mpsc::Sender<MessageRequest>,
 }
 
 impl ClientSender {
-    pub fn new(messages_tx: mpsc::Sender<MessageRequest>) -> Self {
+    pub fn new() -> Self {
         Self {
             writers: vec![None; usize::from(u16::MAX) + 1],
             online_users: Vec::new(),
-            messages_tx,
         }
     }
     
@@ -125,7 +201,7 @@ impl ClientSender {
 
     pub fn try_broadcast<T: Broadcastable + Clone>(
         &self,
-        unit: T,
+        unit: &T,
     ) {
         for id in &self.online_users {
             if let Some(Some(tx)) = self.writers.get(*id as usize) {
@@ -138,35 +214,43 @@ impl ClientSender {
 
     pub async fn send_private_message(
         &self,
-        unit: ServerPrivateMessage,
-    ) -> Option<ServerPrivateMessage> {
-        match self.single_sender(*unit.target(), unit.clone()).await {
-            Some(Ok(())) => {
-                match self.single_sender(*unit.id(), unit.clone()).await {
-                    Some(Ok(())) => return Some(unit),
-                    _ => return None,
+        unit: &ServerPrivateMessage,
+    ) -> Result<(), ()> {
+        match self.writers.get(*unit.target() as usize) {
+            Some(Some(tx)) => {
+                if tx.send(unit.clone().into()).await.is_err() {
+                    let _ = self.single_sender(
+                        *unit.id(),
+                        ServerMessageFail::new(0)
+                    ).await;
+                    return Err(())
                 }
             }
-            Some(Err(_)) => {
-                match self.single_sender(*unit.id(), ServerMessageFail::new(0)).await {
-                    _ => return None,
-                }
+            _ => {
+                let _ = self.single_sender(*unit.id(), UserNotOnline::new()).await;
+                return Err(())
             }
-            None => {
-                match self.single_sender(*unit.id(), UserNotOnline::new()).await {
-                    _ => return None,
-                }
-            }
-        }
-    }
+        };
 
-    pub async fn send_to_messages(
-        &self,
-        unit: impl Into<MessageRequest>,
-    ) {
-        let _ = self.messages_tx.send(unit.into()).await;
-    }
+        if let Some(Some(tx)) = self.writers.get(*unit.id() as usize) {
+            let _ = tx.send(unit.clone().into()).await;
+        };
+
+        Ok(())
+    } 
 }
+
+pub async fn send_to_messages(
+    messages_tx: mpsc::Sender<MessageRequest>,
+    unit: impl Into<MessageRequest>,
+) {
+    let _ = messages_tx.send(unit.into()).await;
+}
+
+
+
+
+
             
 #[cfg(test)]
 #[path = "../../tests/orchestration/client_sender.rs"]
