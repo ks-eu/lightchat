@@ -9,13 +9,19 @@ use tokio::sync::{
 use flpc::unit::{
     FlpcUnit,
     ServerMessage,
+    ServerPrivateMessage,
     UserJoined,
     UserLeft,
     UserRegistered,
     UserRemoved,
     ChangedUsername,
+    ServerMessageFail,
     Ping,
     UserNotOnline,
+};
+
+use crate::database::messages::{
+    MessageRequest,
 };
 
 pub trait Broadcastable: Into<FlpcUnit> {}
@@ -31,6 +37,8 @@ pub trait SingleSender: Into<FlpcUnit> {}
 
 impl SingleSender for Ping {}
 impl SingleSender for UserNotOnline {}
+impl SingleSender for ServerPrivateMessage {}
+impl SingleSender for ServerMessageFail {}
 
 pub enum InsertError {
     InvalidId,
@@ -46,13 +54,15 @@ pub enum RemoveError {
 pub struct ClientSender {
     writers: Vec<Option<mpsc::Sender<FlpcUnit>>>,
     online_users: Vec<u16>,
+    messages_tx: mpsc::Sender<MessageRequest>,
 }
 
 impl ClientSender {
-    pub fn new() -> Self {
+    pub fn new(messages_tx: mpsc::Sender<MessageRequest>) -> Self {
         Self {
             writers: vec![None; usize::from(u16::MAX) + 1],
             online_users: Vec::new(),
+            messages_tx,
         }
     }
     
@@ -124,6 +134,37 @@ impl ClientSender {
                 }
             }
         }
+    }
+
+    pub async fn send_private_message(
+        &self,
+        unit: ServerPrivateMessage,
+    ) -> Option<ServerPrivateMessage> {
+        match self.single_sender(*unit.target(), unit.clone()).await {
+            Some(Ok(())) => {
+                match self.single_sender(*unit.id(), unit.clone()).await {
+                    Some(Ok(())) => return Some(unit),
+                    _ => return None,
+                }
+            }
+            Some(Err(_)) => {
+                match self.single_sender(*unit.id(), ServerMessageFail::new(0)).await {
+                    _ => return None,
+                }
+            }
+            None => {
+                match self.single_sender(*unit.id(), UserNotOnline::new()).await {
+                    _ => return None,
+                }
+            }
+        }
+    }
+
+    pub async fn send_to_messages(
+        &self,
+        unit: impl Into<MessageRequest>,
+    ) {
+        let _ = self.messages_tx.send(unit.into()).await;
     }
 }
             
