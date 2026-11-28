@@ -20,7 +20,7 @@ use flpc::unit::{
 };
 
 use crate::limid::LimId;
-use crate::connection::message::{
+use crate::database::message::{
     MessageRequest,
 };
 
