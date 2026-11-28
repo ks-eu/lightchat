@@ -20,28 +20,7 @@ use flpc::unit::{
 };
 
 use crate::limid::LimId;
-use crate::database::message::{
-    MessageRequest,
-};
 
-// end to end message in, message to writers or singlesender to sender (need to implement
-// servermessagefail in flpc first)
-pub async fn message_router(
-    message: Message,
-    id: u16,
-    limid_tx: mpsc::Sender<oneshot::Sender<LimId>>,
-    message_tx: mpsc::Sender<MessageRequest>,
-) {}
-
-// end to end private message in, message to writers or singlesender to sender
-pub async fn private_message_router(
-    message: PrivateMessage,
-    id: u16,
-    limid_tx: mpsc::Sender<oneshot::Sender<LimId>>,
-    message_tx: mpsc::Sender<MessageRequest>,
-) {
-    todo!()
-}
 
 // Requests an ID from the generator.
 async fn get_limid(
@@ -52,45 +31,42 @@ async fn get_limid(
     response.await.map_err(Into::into)
 }
 
-// sends message or private message to the message table database handler
-async fn store_message(
-    message: impl Into<MessageRequest>,
-    message_tx: &mpsc::Sender<MessageRequest>,
-) -> Result<(), mpsc::error::SendError<MessageRequest>> {
-    message_tx.send(message.into()).await
+pub trait ToServer{
+    type Output;
+
+    async fn to_server(
+        self,
+        id: u16,
+        limid_tx: &mpsc::Sender<oneshot::Sender<LimId>>
+    ) -> Result<Self::Output, Box<dyn Error + Send + Sync>>;
 }
 
-// FLPC's timestamp field carries the packed message ID, including its sequence.
-fn to_server_message(message: Message, sender_id: u16, message_id: LimId) -> ServerMessage {
-    let message_id = u64::from_be_bytes(message_id.to_be_bytes());
-    ServerMessage::new(sender_id, message_id, message.message().clone())
+impl ToServer for Message {
+    type Output = ServerMessage;
+
+    async fn to_server(
+        self,
+        id: u16,
+        limid_tx: &mpsc::Sender<oneshot::Sender<LimId>>,
+    ) -> Result<Self::Output, Box<dyn Error + Send + Sync>> {
+        let limid = u64::from_be_bytes(get_limid(limid_tx).await?.to_be_bytes());
+        Ok(ServerMessage::new(id, limid, self.message().clone()))
+    }
 }
 
-fn to_server_private_message(
-    message: PrivateMessage,
-    sender_id: u16,
-    message_id: LimId,
-) -> ServerPrivateMessage {
-    let message_id = u64::from_be_bytes(message_id.to_be_bytes());
-    ServerPrivateMessage::new(sender_id, *message.target(), message_id, message.message().clone())
-}
+impl ToServer for PrivateMessage {
+    type Output = ServerPrivateMessage;
 
-// checks if the targetted recipient is online
-fn check_online (
-    target_id: u16,
-) -> bool {
-    todo!()
+    async fn to_server(
+        self,
+        id: u16,
+        limid_tx: &mpsc::Sender<oneshot::Sender<LimId>>,
+    ) -> Result<Self::Output, Box<dyn Error + Send + Sync>> {
+        let limid = u64::from_be_bytes(get_limid(limid_tx).await?.to_be_bytes());
+        Ok(ServerPrivateMessage::new(id, *self.target(), limid, self.message().clone()))
+    }
 }
-
-// the sender for successful private message - sends back to sender and to the
-// target recipient. do this before adding to database
-async fn send_private_message(
-    id: u16,
-    target_id: u16,
-) {
-    todo!()
-}
-
+        
 #[cfg(test)]
 #[path = "../../../tests/orchestration/get_limid.rs"]
 mod get_limid_tests;

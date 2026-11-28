@@ -53,7 +53,6 @@ pub enum SenderRequest {
     // implements broadcast
     UserRegistered(UserRegistered),
     UserRemoved(UserRemoved),
-    ChangedUsername(ChangedUsername),
 
     // implements single sender
     Ping(Ping, u16),
@@ -65,18 +64,18 @@ pub async fn run_main_sender(
     messages_tx: mpsc::Sender<MessageRequest>,
     mut sender_rx: mpsc::Receiver<SenderRequest>,
 ) {
-    let mut main_sender = ClientSender::new();
+    let mut main_sender = MainSender::new();
     while let Some(unit) = sender_rx.recv().await {
         let current_tx = messages_tx.clone();
         match unit {
             // message sending
             SenderRequest::ServerMessage(unit) => {
                 main_sender.try_broadcast(&unit);
-                send_to_messages(current_tx, unit);
+                send_to_messages(current_tx, unit).await;
             }
             SenderRequest::ServerPrivateMessage(unit) => {
                 if let Ok(()) =  main_sender.send_private_message(&unit).await {
-                    send_to_messages(current_tx, unit);
+                    send_to_messages(current_tx, unit).await;
                 }
             }
 
@@ -97,9 +96,6 @@ pub async fn run_main_sender(
                 main_sender.try_broadcast(&unit)
             }
             SenderRequest::UserRemoved(unit) => {
-                main_sender.try_broadcast(&unit)
-            }
-            SenderRequest::ChangedUsername(unit) => {
                 main_sender.try_broadcast(&unit)
             }
 
@@ -129,12 +125,12 @@ pub enum RemoveError {
     AlreadyRemoved,
 }
 
-pub struct ClientSender {
+pub struct MainSender {
     writers: Vec<Option<mpsc::Sender<FlpcUnit>>>,
     online_users: Vec<u16>,
 }
 
-impl ClientSender {
+impl MainSender {
     pub fn new() -> Self {
         Self {
             writers: vec![None; usize::from(u16::MAX) + 1],

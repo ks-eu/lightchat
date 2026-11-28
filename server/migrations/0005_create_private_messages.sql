@@ -1,4 +1,4 @@
-CREATE TABLE private_messages (
+ REATE TABLE private_messages (
     privatemessage_id NUMERIC PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
     target_id INTEGER NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,

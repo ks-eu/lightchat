@@ -48,70 +48,116 @@
 //! desperately need a servermessagefail and serverprivatemessagefail variant.
 //! could just send 0s? its not clean though
 //!
-use std::collections::HashMap;
-
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use flpc::unit::{
     FlpcUnit,
-    ServerMessage,
+    Message,
+    PrivateMessage,
     UserJoined,
     UserLeft,
     UserRegistered,
     UserRemoved,
-    ChangedUsername,
     Ping,
-    UserNotOnline,
+    ServerMessageFail,
 };
+
+use crate::orchestration::sender::SenderRequest;
+use crate::limid::LimId;
+use crate::orchestration::router::message::ToServer;
 
 mod message;
 
 pub enum RouterInput {
-    UserJoin {
-        unit: UserJoined,
-        writer_tx: mpsc::Sender<FlpcUnit>,
-    },
-    Received {
-        unit: FlpcUnit,
-        id: u16,
-    },
+    UserJoined(UserJoined, mpsc::Sender<FlpcUnit>),
     UserLeft(UserLeft),
     UserRegistered(UserRegistered),
     UserRemoved(UserRemoved),
-    ChangedUsername(ChangedUsername),
+    Message(Message, u16),
+    PrivateMessage(PrivateMessage, u16),
+    Ping(Ping, u16),
 }
 
-trait Broadcastable: Into<FlpcUnit> {}
 
-impl Broadcastable for ServerMessage {}
-impl Broadcastable for UserJoined {}
-impl Broadcastable for UserLeft {}
-impl Broadcastable for UserRegistered {}
-impl Broadcastable for UserRemoved {}
-impl Broadcastable for ChangedUsername {}
+pub struct MainRouter {
+    rx: mpsc::Receiver<RouterInput>,
+    main_tx: mpsc::Sender<SenderRequest>,
+    limid_tx: mpsc::Sender<oneshot::Sender<LimId>>,
+}
 
-trait SingleSender: Into<FlpcUnit> {}
+impl MainRouter {
+    pub fn new(
+        rx: mpsc::Receiver<RouterInput>,
+        main_tx: mpsc::Sender<SenderRequest>,
+        limid_tx: mpsc::Sender<oneshot::Sender<LimId>>,
+    ) -> Self {
+        Self {
+            rx,
+            main_tx,
+            limid_tx,
+        }
+    }
 
-impl SingleSender for Ping {}
-impl SingleSender for UserNotOnline {}
+    pub async fn run(&mut self) {
+        while let Some(input) = self.rx.recv().await {
+            match input {
+                RouterInput::Message(unit, id) => {
+                    self.route_message(unit, id).await;
+                }
+                RouterInput::PrivateMessage(unit, id) => {
+                    self.route_private_message(unit, id).await;
+                }
+                RouterInput::UserJoined(unit, tx) => {
+                    self.route_user_joined(unit, tx).await;
+                }
+                RouterInput::Ping(unit, id) => {
+                    self.route_ping(unit, id).await;
+                }
+                _ => todo!(),
+            }
+        }
+    }
 
-fn broadcast(
-    unit: impl Broadcastable,
-    writers: &HashMap<u16, mpsc::Sender<FlpcUnit>>,
-) {
-    let output: FlpcUnit = unit.into();
+    async fn route_message(&self, unit: Message, id: u16) {
+        match unit.to_server(id, &self.limid_tx).await {
+            Ok(output) => {
+                let _ = &self.main_tx
+                             .send(SenderRequest::ServerMessage(output)).await;
+            }
+            Err(_) => {
+                let _ = &self.main_tx
+                             .send(SenderRequest::ServerMessageFail(
+                                     ServerMessageFail::new(0),
+                                     id,
+                             )
+                );
+            }
+        }
+    }
 
-    for tx in writers.values() {
-        let _ = tx.try_send(output.clone());
+    async fn route_private_message(&self, unit: PrivateMessage, id: u16) {
+        match unit.to_server(id, &self.limid_tx).await {
+            Ok(output) => {
+                let _ = &self.main_tx
+                             .send(SenderRequest::ServerPrivateMessage(output)).await;
+            }
+            Err(_) => {
+                let _ = &self.main_tx
+                             .send(SenderRequest::ServerMessageFail(
+                                     ServerMessageFail::new(0),
+                                     id,
+                             )
+                );
+            }
+        }
+    }
+
+    async fn route_user_joined(&self, unit: UserJoined, tx: mpsc::Sender<FlpcUnit>) {
+        let _ = &self.main_tx.send(SenderRequest::UserJoined(unit, tx)).await;
+    }
+    
+    async fn route_ping(&self, unit: Ping, id: u16) {
+        let _ = &self.main_tx.send(SenderRequest::Ping(unit, id)).await;
     }
 }
 
-fn single_sender(
-    unit: impl SingleSender,
-    id: u16,
-    writers: &HashMap<u16, mpsc::Sender<FlpcUnit>>,
-) {
-    if let Some(tx) = writers.get(&id) {
-        let _ = tx.try_send(unit.into());
-    }
-}
