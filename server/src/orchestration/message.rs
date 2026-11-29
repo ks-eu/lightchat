@@ -1,9 +1,9 @@
-//! routing and conversion for message units.
+//! conversion for message units.
 //!
 //! extra notes for implementation:
 //!
 //! order is
-//! receive message -> get message_id -> convert -> try_send -> send to database handler
+//! receive message -> get message_id -> convert -> send to the main sender
 //! if there is failure at these steps (except database handler send), then send ServerMessageFail
 //! (needs to be implmeneted)
 //!

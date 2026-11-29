@@ -5,6 +5,7 @@ use std::time::Duration;
 pub(crate) mod hash;
 pub(crate) mod users;
 pub mod messages;
+pub mod events;
 
 pub async fn create_pool() -> Result<PgPool, sqlx::Error> {
     let database_url = std::env::var("DATABASE_URL")

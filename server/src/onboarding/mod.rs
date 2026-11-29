@@ -15,3 +15,63 @@
 //! this means that client apps are able to correctly render received messages with the username
 //! of the sender.
 //!
+use tokio::sync::{mpsc};
+use flpc::unit::{
+    FlpcUnit,
+    UserRegistered,
+    UserRemoved,
+    UserJoined,
+    UserLeft,
+};
+
+use crate::database::events::EventRequest;
+
+pub enum OnboardingEnum {
+    OnboardingRequest(OnboardingRequest),
+    UserRegistered(UserRegistered),
+    UserRemoved(UserRemoved),
+    UserJoined(UserJoined),
+    UserLeft(UserLeft),
+}
+
+pub struct OnboardingRequest {
+    timestamp: u64,
+    sync_tx: mpsc::Sender<FlpcUnit>,
+}
+
+impl OnboardingRequest {
+    fn new(timestamp: u64, sync_tx: mpsc::Sender<FlpcUnit>) -> Self {
+        Self {
+            timestamp,
+            sync_tx,
+        }
+    }
+    
+    fn timestamp(&self) -> u64 {
+        self.timestamp
+    }
+
+    async fn send(&self, unit: FlpcUnit) -> Result<(), mpsc::error::SendError<FlpcUnit>> {
+        self.sync_tx.send(unit).await
+    }
+
+    async fn send_stream(
+        &self,
+        stream: Vec<FlpcUnit>,
+    ) -> Result<(), mpsc::error::SendError<FlpcUnit>> {
+        for unit in stream {
+            self.send(unit).await?
+        }
+        Ok(())
+    }
+}
+ 
+pub struct Onboarder {
+    online_users: Vec<u16>,
+    usernames: Vec<Option<String>>,
+    registered_users: Vec<u16>,
+    events_tx: mpsc::Sender<EventRequest>,
+    rx: mpsc::Receiver<OnboardingEnum>,
+}
+
+

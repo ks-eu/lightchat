@@ -1,10 +1,3 @@
-//! this submodule contains routing functions (i.e the functions that send
-//! data to different running processes)
-//! these are also functions that convert given units/input into their server response
-//! variant.
-//! 
-//! its a sub module because there are quite a few scenarios to handle
-//! 
 //! note, broadcast here means sending to the mpsc channels for all users in the server
 //!
 //! message unit: they are received with the sender's id. they need to be assigned a LimId,
@@ -47,7 +40,7 @@
 //!
 //! desperately need a servermessagefail and serverprivatemessagefail variant.
 //! could just send 0s? its not clean though
-//!
+
 use tokio::sync::{mpsc, oneshot};
 
 use flpc::unit::{
@@ -64,9 +57,8 @@ use flpc::unit::{
 
 use crate::orchestration::sender::SenderRequest;
 use crate::limid::LimId;
-use crate::orchestration::router::message::ToServer;
+use crate::orchestration::message::ToServer;
 
-mod message;
 
 pub enum RouterInput {
     UserJoined(UserJoined, mpsc::Sender<FlpcUnit>),
